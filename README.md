@@ -74,7 +74,9 @@ On the first run, CLIP downloads its ViT-B/32 weights (about 340 MB) automatical
 
 ### Step 2. Download the dataset
 
-We use our own dataset, published on Kaggle: **https://www.kaggle.com/datasets/psh2005/dfpir-ds**. It is much smaller than the original DFPIR training data, which made training feasible on a Kaggle 2×T4 machine. The same dataset was used to evaluate both the DFPIR baseline and DFPIR-DAB.
+We follow the evaluation protocol established in prior all-in-one restoration work. For denoising, training is conducted on BSD400 and WED (Waterloo Exploration Database) images, with evaluation on CBSD68 at noise levels σ ∈ {15, 25, 50}. Dehazing experiments use the SOTS benchmark and deraining uses Rain100L. In the all-in-one setting, a single unified model is trained jointly on the combined training sets and assessed across all tasks simultaneously.
+
+All training and test data used in this work is packaged in our Kaggle dataset: **https://www.kaggle.com/datasets/psh2005/dfpir-ds**. The same data was used to evaluate both the DFPIR baseline and DFPIR-DAB.
 
 Download it with the Kaggle CLI (needs a Kaggle API token in `~/.kaggle/kaggle.json`) or from the web page:
 
@@ -87,7 +89,6 @@ After unzipping, the layout is:
 
 ```
 data_raw/
-├── DFPIR-3D.pth.tar            # original DFPIR 3D weights (starting point for fine-tuning)
 └── data/data/                  # <-- this folder is DATA_ROOT below
     ├── Train/
     │   ├── Denoise/            # 800 clean images (noise is added on the fly)
@@ -107,6 +108,8 @@ Set a shell variable for convenience:
 DATA_ROOT=data_raw/data/data
 ```
 
+If you download the zip from the web page instead, unzip it into `data_raw/` so that `data_raw/data/data/Train` exists.
+
 ### Step 3. Prepare the data
 
 ```bash
@@ -117,12 +120,9 @@ This normalises a few file names and writes the training lists `data_dir/noisy/d
 
 ### Step 4. Train (optional, to reproduce the checkpoint)
 
-Training starts from the original DFPIR 3D weights shipped with the dataset:
+Training starts from the original DFPIR 3-degradation weights. Download `DFPIR-3D.pth.tar` from [Google Drive](https://drive.google.com/file/d/1DXRRUeD8S-PuQRM6Z1DgOzSkXW1Wm4RE/view?usp=sharing) and place it in a `pretrained/` folder in the repository root, so the path is `pretrained/DFPIR-3D.pth.tar`.
 
 ```bash
-mkdir -p pretrained
-cp data_raw/DFPIR-3D.pth.tar pretrained/
-
 python train_3D_DFPIR.py \
     --data_root $DATA_ROOT \
     --pretrained_1 pretrained/DFPIR-3D.pth.tar \
@@ -141,9 +141,9 @@ so the scores are visible in the file name. On Windows, add `--num_workers 0` if
 
 ### Step 5. Evaluate with the trained checkpoint
 
-**Download the checkpoint:** [ckpt_v2_0014_n34.44-0.9336_31.87-0.8917_28.59-0.8006_r38.72-0.9845_h39.52-0.9928_avr34.63-0.9206.pth.tar](https://drive.google.com/file/d/1t7c5g8zNc8xzeWJjr3iLc2acp0ECfB8C/view?usp=sharing)
+**Download the checkpoint** `ckpt_v2_0014_n34.44-0.9336_31.87-0.8917_28.59-0.8006_r38.72-0.9845_h39.52-0.9928_avr34.63-0.9206.pth.tar` from [this Google Drive folder](https://drive.google.com/drive/folders/1xRqdLT4wKkFVy02hmFkqHfDipkVMAMqd?usp=sharing).
 
-Put it in `checkpoints/` and run:
+Create a `checkpoints/` folder in the repository root, put the downloaded file in it, and run:
 
 ```bash
 python test_3D_DFPIR.py \
