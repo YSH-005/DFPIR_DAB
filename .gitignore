@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+logs_train/
+checkpoints/
+pretrained/
+output/
+data/
+*.pth
+*.pth.tar
+.ipynb_checkpoints/

@@ -2,7 +2,6 @@
 import time
 import numpy as np
 from skimage.metrics import peak_signal_noise_ratio, structural_similarity
-from skvideo.measure import niqe
 
 
 class AverageMeter():
@@ -70,6 +69,7 @@ def compute_psnr_ssim(recoverd, clean):
 
 
 def compute_niqe(image):
+    from skvideo.measure import niqe  # optional dependency, only needed for NIQE
     image = np.clip(image.detach().cpu().numpy(), 0, 1)
     image = image.transpose(0, 2, 3, 1)
     niqe_val = niqe(image)

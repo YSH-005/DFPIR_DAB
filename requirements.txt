@@ -1,0 +1,14 @@
+# Tested with Python 3.10/3.11. Install PyTorch first for your CUDA version
+# (see https://pytorch.org/get-started/locally/), e.g. torch 2.1 - 2.5.
+torch>=2.0
+torchvision>=0.15
+numpy
+einops
+scikit-image>=0.19
+pillow
+matplotlib
+tqdm
+tensorboard
+ftfy
+regex
+git+https://github.com/openai/CLIP.git

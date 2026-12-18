@@ -1,184 +1,192 @@
-import os, time, shutil
-import argparse
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-import matplotlib.image as mpimg
+"""
+test_3D_DFPIR.py - evaluate a DFPIR-DAB checkpoint on the 3 degradation tasks.
 
+  * Denoising  (BSD68, Gaussian noise sigma = 15 / 25 / 50)
+  * Deraining  (Rain100L)
+  * Dehazing   (SOTS-style hazy / clear pairs)
+
+For every test image the restored output is written to
+    <output_path>/denoise/<sigma>/<name>_<psnr>.png
+    <output_path>/derain/<name>_<psnr>.png
+    <output_path>/dehaze/<name>_<psnr>.png
+and PSNR / SSIM are printed per task plus the 5-way average used in the paper.
+
+The evaluation code (padding to a multiple of 8, CLIP text prompts, metric
+computation) is the same as the evaluation inside train_3D_DFPIR.py.
+
+Example
+    python test_3D_DFPIR.py \
+        --ckpt checkpoints/ckpt_v2_0014_..._avr34.63-0.9206.pth.tar \
+        --data_root /path/to/dfpir-ds/data/data \
+        --output_path output/test/
+"""
+import argparse
+import os
+import sys
+import time
 
 import numpy as np
-import time
-from torch.autograd import Variable
-from torchvision.utils import save_image
-from tqdm import tqdm
-import sys
-from utils.dataset_utils import PromptTrainDataset,DenoiseTestDataset, DerainDehazeDataset
-from net.model import ChannelShuffle_skip_textguaid
-import subprocess
+import torch
+import torch.nn.functional as F
 from torch.utils.data import DataLoader
-from utils.val_utils import AverageMeter, compute_psnr_ssim
-from utils.image_io import save_image_tensor
+from tqdm import tqdm
+
 import clip
+from net.model import ChannelShuffle_skip_textguaid
+from utils.dataset_utils import DenoiseTestDataset, DerainDehazeDataset
+from utils.image_io import save_image_tensor
+from utils.val_utils import AverageMeter, compute_psnr_ssim
+
+# Same text prompts as used during training (index = degradation id)
+INPUT_TEXT = [
+    "Gaussian noise with a standard deviation of 15",
+    "Gaussian noise with a standard deviation of 25",
+    "Gaussian noise with a standard deviation of 50",
+    "Rain degradation with rain lines",
+    "Hazy degradation with normal haze",
+]
 
 
-parser = argparse.ArgumentParser(description='Test')
-parser.add_argument('--gpu', type=str, default="0,1", # ------GPU
-                    help='GPUs') 
-parser.add_argument('--cuda', type=int, default=1) # -----------GPU
-parser.add_argument('--pretrained_1', type=str, default=
-        './', 
-        help='training loss')
-parser.add_argument('--denoise_path', type=str, default="/mnt/d/DL_module/2-DFPIR/test/denoise/", help='save path of test noisy images')
-parser.add_argument('--derain_path', type=str, default="/mnt/d/DL_module/2-DFPIR/test/derain/", help='save path of test raining images')
-parser.add_argument('--dehaze_path', type=str, default="/mnt/d/DL_module/2-DFPIR/test/dehaze/", help='save path of test hazy images')
-parser.add_argument('--output_path', type=str, default="output", help='output save path')
-args = parser.parse_args()
+def get_args():
+    p = argparse.ArgumentParser(description='Test DFPIR-DAB (3D)')
+    p.add_argument('--ckpt', type=str, required=True,
+                   help='path to the DFPIR-DAB checkpoint (.pth.tar)')
+    p.add_argument('--data_root', type=str, default=None,
+                   help='folder containing test/ (e.g. .../dfpir-ds/data/data). '
+                        'Fills --denoise_path/--derain_path/--dehaze_path.')
+    p.add_argument('--denoise_path', type=str, default='data/test/denoise/',
+                   help='folder that contains bsd68/')
+    p.add_argument('--derain_path', type=str, default='data/test/derain/Rain100L/',
+                   help='folder that contains input/ and target/')
+    p.add_argument('--dehaze_path', type=str, default='data/test/dehaze/',
+                   help='folder that contains input/ and target/')
+    p.add_argument('--output_path', type=str, default='output/test/')
+    p.add_argument('--tasks', nargs='+', default=['denoise', 'derain', 'dehaze'],
+                   choices=['denoise', 'derain', 'dehaze'])
+    p.add_argument('--device', type=str,
+                   default='cuda' if torch.cuda.is_available() else 'cpu')
+    p.add_argument('--seed', type=int, default=0,
+                   help='seed for the synthetic Gaussian noise in denoising')
+    args = p.parse_args()
 
-psnr_max = 10
-
-clip_model, _ = clip.load("ViT-B/32", device=args.cuda)
-for param in clip_model.parameters():
-    param.requires_grad = False 
- 
-inputext = ["Gaussian noise with a standard deviation of 15","Gaussian noise with a standard deviation of 25"
-            ,"Gaussian noise with a standard deviation of 50","Rain degradation with rain lines"
-            ,"Hazy degradation with normal haze"] # detailed description.
-
-# inputext = ["Noise","Noise","Noise","Rain","Haze"] # Simple description
-
-# denoise_splits = ["urban100/","bsd68/"] 
-denoise_splits = ["bsd68/"]
-derain_splits = ["Rain100L/"]
-denoise_tests = []
-derain_tests = []
-base_path = args.denoise_path
-
-derain_base_path = args.derain_path
-
-args.derain_path = args.derain_path+"Rain100L/" # os.path.join(derain_base_path,derain_splits)
-
-for i in denoise_splits:
-    args.denoise_path = os.path.join(base_path,i)
-    denoise_testset = DenoiseTestDataset(args)
-    denoise_tests.append(denoise_testset)
-# ------------------------------------------------------------------------  
-
-def test(model, criterion):
-    model.eval()
-    for testset,name in zip(denoise_tests,denoise_splits) :
-        print('Start {} testing Sigma=15...'.format(name))
-        psnr_g15,ssim_g15 = test_Denoise(model, testset, sigma=15,text_prompt=inputext[0])
-        print('{}test ok psnr_g15:{:.4f} ssim_g15:{:.4f},'.format(name,psnr_g15,ssim_g15))
-
-        print('Start {} testing Sigma=25...'.format(name))
-        psnr_g25,ssim_g25 = test_Denoise(model, testset, sigma=25,text_prompt=inputext[1])
-        print('{}test ok psnr_g25:{:.4f} ssim_g25:{:.4f},'.format(name,psnr_g25,ssim_g25))
-
-        print('Start {} testing Sigma=50...'.format(name))
-        psnr_g50,ssim_g50 = test_Denoise(model, testset, sigma=50,text_prompt=inputext[2])
-        print('{}test ok psnr_g50:{:.4f} ssim_g50:{:.4f},'.format(name,psnr_g50,ssim_g50))
-     
-    print('Start testing Rain100L rain streak removal...') # 
-    derain_set = DerainDehazeDataset(args,addnoise=False,sigma=15)
-    psnr_rain,ssim_rain = test_Derain_Dehaze(model, derain_set, task="derain",text_prompt=inputext[3])
-    print('Rain100L test ok psnr_rain:{:.4f} ssim_rain:{:.4f},'.format(psnr_rain,ssim_rain))
-
-    print('Start testing SOTS...')
-    psnr_haze,ssim_haze = test_Derain_Dehaze(model, derain_set, task="dehaze",text_prompt=inputext[4]) 
-    print('dehaze test ok psnr_haze:{:.4f} ssim_haze:{:.4f},'.format(psnr_haze,ssim_haze))
-
-    return psnr_g15,ssim_g15,psnr_g25,ssim_g25,psnr_g50,ssim_g50,psnr_rain,ssim_rain,psnr_haze,ssim_haze
+    if args.data_root:
+        args.denoise_path = os.path.join(args.data_root, 'test', 'denoise') + '/'
+        args.derain_path = os.path.join(args.data_root, 'test', 'derain', 'Rain100L') + '/'
+        args.dehaze_path = os.path.join(args.data_root, 'test', 'dehaze') + '/'
+    for k in ('denoise_path', 'derain_path', 'dehaze_path', 'output_path'):
+        v = getattr(args, k)
+        if not v.endswith('/'):
+            setattr(args, k, v + '/')
+    return args
 
 
-def test_Denoise(net, dataset, sigma=15, text_prompt=""):
-    output_path = args.output_path + 'denoise/' + str(sigma) + '/'
-    subprocess.check_output(['mkdir', '-p', output_path])
-    
-    dataset.set_sigma(sigma)
-    testloader = DataLoader(dataset, batch_size=1, pin_memory=True, shuffle=False, num_workers=0)
-  
-    psnr = AverageMeter()
-    ssim = AverageMeter()
-    text_token = clip.tokenize(text_prompt).to(args.cuda) 
-    text_code = clip_model.encode_text(text_token).to(dtype=torch.float32)  
+def load_model(ckpt_path, device):
+    model = ChannelShuffle_skip_textguaid(device=device)
+    ckpt = torch.load(ckpt_path, map_location='cpu')
+    state = ckpt.get('state_dict', ckpt)
+    state = {k.replace('module.', '', 1) if k.startswith('module.') else k: v
+             for k, v in state.items()}
+    missing, unexpected = model.load_state_dict(state, strict=False)
+    if missing:
+        print(f"WARNING: {len(missing)} model tensors not found in checkpoint, "
+              f"e.g. {missing[:5]}")
+    if unexpected:
+        print(f"WARNING: {len(unexpected)} checkpoint tensors not used, "
+              f"e.g. {unexpected[:5]}")
+    if not missing and not unexpected:
+        print(f"Loaded all {len(state)} tensors from {ckpt_path}")
+    if 'epoch' in ckpt:
+        print(f"Checkpoint epoch field: {ckpt['epoch']}")
+    model.to(device).eval()
+    return model
 
-    start_time = time.time()
-    with torch.no_grad():
-        for ([clean_name], degrad_patch, clean_patch) in tqdm(testloader,colour="magenta"):
-            degrad_patch, clean_patch = degrad_patch.cuda(), clean_patch.cuda()
 
-            restored = net(degrad_patch,text_code)          
-            temp_psnr, temp_ssim, N = compute_psnr_ssim(restored, clean_patch)
-            psnr.update(temp_psnr, N)
-            ssim.update(temp_ssim, N)
-            psnr_value_formatted = "{:.2f}".format(temp_psnr)  
-            filename = f"_{psnr_value_formatted}"
-            save_image_tensor(restored, output_path + clean_name[0] + filename + '.png')
-    end_time = time.time()
-    print("Denoise sigma=%d: psnr: %.2f, ssim: %.4f" % (sigma, psnr.avg, ssim.avg))
-    avg_inference_time = end_time - start_time
-    print(f"Average Inference Time: {avg_inference_time * 1000:.2f} ms")
-    return psnr.avg,ssim.avg
+def pad_to_8(x):
+    """Pad H, W to a multiple of 8 (needed by the down/up-sampling)."""
+    _, _, h, w = x.shape
+    ph = (8 - h % 8) % 8
+    pw = (8 - w % 8) % 8
+    return F.pad(x, (0, pw, 0, ph), mode='reflect'), h, w
 
-def test_Derain_Dehaze(net, dataset, task="derain",text_prompt=""):
-    output_path = args.output_path + task + '/'
-    subprocess.check_output(['mkdir', '-p', output_path])
 
-    dataset.set_dataset(task)
-    testloader = DataLoader(dataset, batch_size=1, pin_memory=True, shuffle=False, num_workers=0)
+class Evaluator:
+    def __init__(self, model, clip_model, device, output_path):
+        self.model = model
+        self.clip_model = clip_model
+        self.device = device
+        self.output_path = output_path
 
-    psnr = AverageMeter()
-    ssim = AverageMeter()
-    text_token = clip.tokenize(text_prompt).to(args.cuda) 
-    text_code = clip_model.encode_text(text_token).to(dtype=torch.float32) 
-    start_time = time.time()
-    with torch.no_grad():
-        for ([degraded_name], degrad_patch, clean_patch) in tqdm(testloader,colour="magenta"):
-            degrad_patch, clean_patch = degrad_patch.cuda(), clean_patch.cuda()
+    @torch.no_grad()
+    def text_code(self, prompt):
+        tok = clip.tokenize(prompt).to(self.device)
+        return self.clip_model.encode_text(tok).to(dtype=torch.float32)
 
-            restored = net(degrad_patch,text_code)
-            temp_psnr, temp_ssim, N = compute_psnr_ssim(restored, clean_patch)
-            psnr.update(temp_psnr, N)
-            ssim.update(temp_ssim, N)
-            psnr_value_formatted = "{:.2f}".format(temp_psnr)  
-            filename = f"_{psnr_value_formatted}"
-            save_image_tensor(restored, output_path + degraded_name[0] + filename + '.png')
-    end_time = time.time()
-    print("PSNR: %.2f, SSIM: %.4f" % (psnr.avg, ssim.avg))
-    avg_inference_time = end_time - start_time
-    print(f"Average Inference Time: {avg_inference_time * 1000:.2f} ms")
-    return psnr.avg,ssim.avg
+    @torch.no_grad()
+    def run(self, loader, out_dir, prompt):
+        os.makedirs(out_dir, exist_ok=True)
+        code = self.text_code(prompt)
+        psnr, ssim = AverageMeter(), AverageMeter()
+        t0 = time.time()
+        for ([name], degrad, clean) in tqdm(loader, leave=False):
+            degrad = degrad.to(self.device)
+            clean = clean.to(self.device)
+            pad, h, w = pad_to_8(degrad)
+            restored = self.model(pad, code)[:, :, :h, :w]
+            _, _, ch, cw = clean.shape
+            restored = restored[:, :, :ch, :cw]
+            p, s, n = compute_psnr_ssim(restored, clean)
+            psnr.update(p, n)
+            ssim.update(s, n)
+            save_image_tensor(restored, os.path.join(out_dir, f"{name[0]}_{p:.2f}.png"))
+        dt = (time.time() - t0) / max(len(loader), 1)
+        return psnr.avg, ssim.avg, dt
+
+
+def main():
+    args = get_args()
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    device = args.device
+    print(f"Device: {device}")
+
+    clip_model, _ = clip.load("ViT-B/32", device=device)
+    clip_model.eval()
+    model = load_model(args.ckpt, device)
+    ev = Evaluator(model, clip_model, device, args.output_path)
+
+    results = {}
+    if 'denoise' in args.tasks:
+        dargs = argparse.Namespace(denoise_path=os.path.join(args.denoise_path, 'bsd68') + '/')
+        dset = DenoiseTestDataset(dargs)
+        for i, sigma in enumerate([15, 25, 50]):
+            dset.set_sigma(sigma)
+            loader = DataLoader(dset, batch_size=1, shuffle=False, num_workers=0)
+            p, s, dt = ev.run(loader, os.path.join(args.output_path, 'denoise', str(sigma)),
+                              INPUT_TEXT[i])
+            results[f'noise{sigma}'] = (p, s)
+            print(f"BSD68  sigma={sigma}: PSNR {p:.2f}  SSIM {s:.4f}  ({dt*1000:.0f} ms/img)")
+
+    rd_args = argparse.Namespace(derain_path=args.derain_path, dehaze_path=args.dehaze_path)
+    if 'derain' in args.tasks:
+        dset = DerainDehazeDataset(rd_args, task='derain')
+        loader = DataLoader(dset, batch_size=1, shuffle=False, num_workers=0)
+        p, s, dt = ev.run(loader, os.path.join(args.output_path, 'derain'), INPUT_TEXT[3])
+        results['rain'] = (p, s)
+        print(f"Rain100L       : PSNR {p:.2f}  SSIM {s:.4f}  ({dt*1000:.0f} ms/img)")
+    if 'dehaze' in args.tasks:
+        dset = DerainDehazeDataset(rd_args, task='dehaze')
+        loader = DataLoader(dset, batch_size=1, shuffle=False, num_workers=0)
+        p, s, dt = ev.run(loader, os.path.join(args.output_path, 'dehaze'), INPUT_TEXT[4])
+        results['haze'] = (p, s)
+        print(f"Dehaze         : PSNR {p:.2f}  SSIM {s:.4f}  ({dt*1000:.0f} ms/img)")
+
+    if len(results) == 5:
+        pa = sum(v[0] for v in results.values()) / 5
+        sa = sum(v[1] for v in results.values()) / 5
+        print("-" * 60)
+        print(f"Average (5 settings): PSNR {pa:.2f}  SSIM {sa:.4f}")
+    print(f"Restored images written to {args.output_path}")
 
 
 if __name__ == '__main__':
-    os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-    os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu
-# -------------------------------------------------------
-    np.random.seed(0)
-    torch.manual_seed(0)
-    torch.cuda.set_device(args.cuda) 
-    model = ChannelShuffle_skip_textguaid(device=args.cuda)
-    criterionL1 = nn.L1Loss()
-    model.cuda()
-
-    if args.pretrained_1:
-        if os.path.isfile(args.pretrained_1):
-            print("=> loading model '{}'".format(args.pretrained_1))
-            model_pretrained = torch.load(args.pretrained_1,map_location=torch.device('cuda:0'))
-            pretrained_dict = model_pretrained['state_dict']
-            model_dict = model.state_dict()
-            pretrained_dict = {k: v for k, v in pretrained_dict.items() if k in model_dict}
-            model_dict.update(pretrained_dict)
-            model.load_state_dict(model_dict)
-        else:
-            print("=> no model found at '{}'".format(args.pretrained_1))
-
-    print('Strart test 3D')
-    psnr_n15,ssim_n15,psnr_n25,ssim_n25,psnr_n50,ssim_n50,psnr_rain,ssim_rain,psnr_haze,ssim_haze =test( model, criterionL1) 
-    psnr_avr = (psnr_n15+psnr_n25+psnr_n50+psnr_rain+psnr_haze)/5
-    ssim_avr = (ssim_n15+ssim_n25+ssim_n50+ssim_rain+ssim_haze)/5
-    print('test ok! psnr_noise:{:.4f}-{:.4f}_{:.4f}-{:.4f}_{:.4f}-{:.4f},--psnr_rain:{:.4f} ssim_rain:{:.4f},--psnr_haze:{:.4f} ssim_haze:{:.4f}avr{:.4f}-{:.4f},'
-          .format(psnr_n15,ssim_n15,psnr_n25,ssim_n25,psnr_n50,ssim_n50,psnr_rain,ssim_rain,psnr_haze,ssim_haze,psnr_avr,ssim_avr))           
-
-    
-            
+    main()
