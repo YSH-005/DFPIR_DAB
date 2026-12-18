@@ -1,6 +1,6 @@
 # DFPIR-DAB: Degradation-Aware Feature Perturbation for All-in-One Image Restoration with Dynamic Attention and Blind Inference
 
-Nayan Jindal, Piyush Sharma, Shubham Kumar Didharia, Dr. Surendra Nagar, Rohit Kumar Ahlawat
+Nayan Jindal, Piyush Sharma, Shubham Kumar Didharia, Rohit Kumar Ahlawat
 Department of Computer Science and Engineering, Netaji Subhas University of Technology (NSUT), New Delhi
 
 This repository contains the code, training script, evaluation script and trained checkpoint for **DFPIR-DAB**, an extension of [DFPIR (CVPR 2025)](https://github.com/TxpHome/DFPIR) for all-in-one image restoration on **three degradations**: Gaussian denoising (σ = 15, 25, 50), deraining and dehazing.
