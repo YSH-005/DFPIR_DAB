@@ -197,15 +197,13 @@ class Topm_CrossAttention_Restormer(nn.Module):
         # Original fixed scalar
         self.attn4 = nn.Parameter(torch.tensor([0.2]), requires_grad=True)
 
-        #Change-1
+        # [Change 1] Per-channel learnable gamma
         self.gamma = nn.Parameter(torch.full((dim, 1, 1), 0.2))
+        # [Change 2] Learnable per-head top-k ratio
         self.k_logit = nn.Parameter(
             torch.full((num_heads,), math.log(9.0)))
 
-        # CHG-3: per-sample k offset from degradation code
-        # tanh(0·code + 0) = 0 → offset = 0 → ratio unchanged at init
-        # Uses tanh so output is in [-1,1] rather than [0,1] (sigmoid)
-        # which makes zero-init = zero-offset, not 0.5 offset
+        # [Change 3] Degradation-conditioned k-offset
         self.k_cond = nn.Linear(code_dim, num_heads, bias=True)
         nn.init.zeros_(self.k_cond.weight)
         nn.init.zeros_(self.k_cond.bias)
@@ -213,17 +211,16 @@ class Topm_CrossAttention_Restormer(nn.Module):
     def _topk_attn(self, q, k, v, C, code):
         B = q.shape[0]
 
-        # Base ratio per head — sigmoid(log9) = 0.9 at init
+        # [Change 2] Learnable per-head top-k ratio
         base = torch.sigmoid(self.k_logit)                        # (H,)
 
-        #Change-2
+        # [Change 3] Degradation-conditioned k-offset
         offset = torch.tanh(self.k_cond(code))                    # (B, H) ∈ [-1,1]
-        #change-3
         ratios = (base.unsqueeze(0) + 0.1 * offset).clamp(0.5, 1.0)  # (B, H)
 
         attn = (q @ k.transpose(-2, -1)) * self.temperature       # (B,H,C,C)
 
-        # Vectorised masking
+        # [Change 2] Learnable per-head top-k ratio
         k_counts = (ratios * C).long().clamp(1, C)                 # (B, H)
         max_k    = int(k_counts.max().item())
 
@@ -236,9 +233,8 @@ class Topm_CrossAttention_Restormer(nn.Module):
         attn = attn.masked_fill(attn < thresh, float('-inf'))
         return attn.softmax(dim=-1) @ v
 
+    # [Change 8] Window-attention fallback
     def _window_attn(self, q_feat, x_kv, b, c, h, w):
-        #change-8
-
         win   = 8
         pad_h = (win - h % win) % win
         pad_w = (win - w % win) % win
@@ -280,7 +276,7 @@ class Topm_CrossAttention_Restormer(nn.Module):
         kv  = self.kv_dwconv(self.kv(x_kv))
         k_f, v_f = kv.chunk(2, dim=1)
 
-        # CHG-8: window attention for large feature maps (disabled by default)
+        # [Change 8] Window-attention fallback
         if h * w > self.win_threshold:
             out = self._window_attn(q, x_kv, b, c, h, w)
             return self.project_out(out) * self.gamma
@@ -292,10 +288,10 @@ class Topm_CrossAttention_Restormer(nn.Module):
         k_f = F.normalize(k_f, dim=-1)
 
         C   = q.shape[2]
-        out = self._topk_attn(q, k_f, v_f, C, code)              # CHG-2/3
+        out = self._topk_attn(q, k_f, v_f, C, code)              # [Change 2] [Change 3]
         out = rearrange(out, 'b hd c (h w) -> b (hd c) h w',
                         hd=self.num_heads, h=h, w=w)
-        # CHG-1: per-channel gamma (init=0.2 = original paper's scalar)
+        # [Change 1] Per-channel learnable gamma
         return self.project_out(out) * self.gamma
 
 
@@ -331,7 +327,7 @@ class ch_shuffle_high_text(nn.Module):
         img_feature : (B, C, H, W)
         text_code   : (B, 512)
         Returns     : (perturbed_feature, original_feature)
-        The original_feature is returned for CHG-4 severity blending.
+        The original_feature is returned for [Change 4] severity blending.
         """
         b, c, _, _ = img_feature.shape
         img_orig = img_feature
@@ -358,8 +354,8 @@ class ch_shuffle_high_text(nn.Module):
 # VDE COMPONENTS  (new, not in checkpoint)
 # ─────────────────────────────────────────────────────────────────────────────
 
+# [Change 6] Frequency-domain branch
 class FrequencyBranch(nn.Module):
-    #change-6
     def __init__(self, freq_dim=64):
         super().__init__()
         self.pool   = nn.AdaptiveAvgPool2d((8, 8))
@@ -375,10 +371,8 @@ class FrequencyBranch(nn.Module):
         return self.linear(mag.flatten(1))     # (B, freq_dim)
 
 
+# [Change 5] Visual Degradation Encoder + CodeFusion
 class VisualDegradationEncoder(nn.Module):
-    
-
-    #change-5
     def __init__(self, out_dim=512, num_types=5, freq_dim=64):
         super().__init__()
         self.backbone = nn.Sequential(
@@ -389,7 +383,7 @@ class VisualDegradationEncoder(nn.Module):
             nn.Conv2d(128,256,4, 2, 1), nn.GELU(),
         )
         self.gap         = nn.AdaptiveAvgPool2d(1)
-        self.freq_branch = FrequencyBranch(freq_dim=freq_dim)
+        self.freq_branch = FrequencyBranch(freq_dim=freq_dim)  # [Change 6]
         fused_dim        = 256 + freq_dim        # 320
 
         self.type_head = nn.Sequential(
@@ -412,6 +406,7 @@ class VisualDegradationEncoder(nn.Module):
         return code, tl, st
 
 
+# [Change 5] Visual Degradation Encoder + CodeFusion
 class CodeFusion(nn.Module):
     """
     Gated blend of VDE code + CLIP code.
@@ -448,8 +443,8 @@ class CodeFusion(nn.Module):
         return self.refine(blended) + blended
 
 
+# [Change 7] Supervised contrastive loss
 def supervised_contrastive_loss(features, labels, temperature=0.07):
-    #change-7
     features = F.normalize(features, dim=-1)
     B        = features.shape[0]
     sim      = torch.matmul(features, features.T) / temperature
@@ -508,7 +503,7 @@ class ChannelShuffle_skip_textguaid(nn.Module):
         self.vde_warmup_steps = vde_warmup_steps
         self.register_buffer('_train_step', torch.tensor(0, dtype=torch.long))
 
-        # VDE + fusion (new, not in checkpoint)
+        # [Change 5] Visual Degradation Encoder + CodeFusion
         self.visual_encoder = VisualDegradationEncoder(
             out_dim=code_dim, num_types=num_types, freq_dim=64)
         self.code_fusion = CodeFusion(code_dim=code_dim)
@@ -573,7 +568,7 @@ class ChannelShuffle_skip_textguaid(nn.Module):
         return (self.vde_warmup_steps > 0 and
                 self._train_step.item() >= self.vde_warmup_steps)
 
-    # ── CHG-4: severity-gated blend ─────────────────────────────────
+    # [Change 4] Severity-gated skip blending
     @staticmethod
     def _blend(perturbed, original, strength):
         """strength (B,1): high = heavy degradation = more perturbation."""
@@ -588,6 +583,7 @@ class ChannelShuffle_skip_textguaid(nn.Module):
         text_code=None: use VDE directly.
         """
         if self.vde_active or text_code is None:
+            # [Change 5] Visual Degradation Encoder + CodeFusion
             vde_code, type_logits, strength = self.visual_encoder(inp_img)
             code = self.code_fusion(vde_code, text_code)
             if return_aux:
@@ -615,7 +611,7 @@ class ChannelShuffle_skip_textguaid(nn.Module):
 
     # ── core encoder-decoder ─────────────────────────────────────────
     def _restore(self, inp_img, code, strength):
-        use_blend = (strength is not None)   # True only after VDE warmup
+        use_blend = (strength is not None)   # [Change 4] Severity-gated skip blending
 
         # Encoder
         e1 = self.encoder_level1(self.patch_embed(inp_img))
@@ -625,24 +621,23 @@ class ChannelShuffle_skip_textguaid(nn.Module):
         # Bottleneck
         lat = self.latent(self.down3_4(e3))
         lat_p, lat_orig = self.latent_shuffle_channel(lat, code)
-        lat = self._blend(lat_p, lat_orig, strength) if use_blend else lat_p
+        lat = self._blend(lat_p, lat_orig, strength) if use_blend else lat_p  # [Change 4]
 
         # Decoder level 3
-        #change-4 
         s3, s3_orig = self.encoder_shuffle_channel3(e3, code)
-        s3 = self._blend(s3, s3_orig, strength) if use_blend else s3
+        s3 = self._blend(s3, s3_orig, strength) if use_blend else s3  # [Change 4]
         d3 = self.reduce_chan_level3(torch.cat([self.up4_3(lat), s3], dim=1))
         d3 = self.decoder_level3(d3)
 
         # Decoder level 2
         s2, s2_orig = self.encoder_shuffle_channel2(e2, code)
-        s2 = self._blend(s2, s2_orig, strength) if use_blend else s2
+        s2 = self._blend(s2, s2_orig, strength) if use_blend else s2  # [Change 4]
         d2 = self.reduce_chan_level2(torch.cat([self.up3_2(d3), s2], dim=1))
         d2 = self.decoder_level2(d2)
 
         # Decoder level 1
         s1, s1_orig = self.encoder_shuffle_channel1(e1, code)
-        s1 = self._blend(s1, s1_orig, strength) if use_blend else s1
+        s1 = self._blend(s1, s1_orig, strength) if use_blend else s1  # [Change 4]
         d1 = torch.cat([self.up2_1(d2), s1], dim=1)
         d1 = self.decoder_level1(d1)
 

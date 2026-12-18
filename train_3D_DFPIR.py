@@ -254,6 +254,7 @@ def train(train_loader, model, optimizer, epoch,
         # ── forward ───────────────────────────────────────────────
         if args.train_mode == 'dual':
             # pass CLIP text code, but also run visual encoder for aux loss
+            # [Change 5] Visual Degradation Encoder + CodeFusion
             v_code, type_log, strength = model.visual_encoder(input_var)
             output = model(input_var, text_code=text_code)
         else:
