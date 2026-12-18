@@ -1,6 +1,6 @@
 # DFPIR-DAB: Degradation-Aware Feature Perturbation for All-in-One Image Restoration with Dynamic Attention and Blind Inference
 
-Nayan Jindal, Piyush Sharma, Shubham Kumar Didharia, Dr. Surendra Nagar, Rohit Kumar Ahlawat
+Nayan Jindal, Piyush Sharma, Shubham Kumar Didharia, Rohit Kumar Ahlawat
 Department of Computer Science and Engineering, Netaji Subhas University of Technology (NSUT), New Delhi
 
 This repository contains the code, training script, evaluation script and trained checkpoint for **DFPIR-DAB**, an extension of [DFPIR (CVPR 2025)](https://github.com/TxpHome/DFPIR) for all-in-one image restoration on **three degradations**: Gaussian denoising (σ = 15, 25, 50), deraining and dehazing.
@@ -120,7 +120,7 @@ This normalises a few file names and writes the training lists `data_dir/noisy/d
 
 ### Step 4. Train (optional, to reproduce the checkpoint)
 
-Training starts from the original DFPIR 3-degradation weights. Download `DFPIR-3D.pth.tar` from [Google Drive](https://drive.google.com/file/d/1DXRRUeD8S-PuQRM6Z1DgOzSkXW1Wm4RE/view?usp=sharing) and place it in a `pretrained/` folder in the repository root, so the path is `pretrained/DFPIR-3D.pth.tar`.
+Training starts from the original DFPIR 3-degradation weights. Download `DFPIR-3D.pth.tar` from [Here](https://drive.google.com/file/d/1DXRRUeD8S-PuQRM6Z1DgOzSkXW1Wm4RE/view?usp=sharing) and place it in a `pretrained/` folder in the repository root, so the path is `pretrained/DFPIR-3D.pth.tar`.
 
 ```bash
 python train_3D_DFPIR.py \
@@ -141,7 +141,7 @@ so the scores are visible in the file name. On Windows, add `--num_workers 0` if
 
 ### Step 5. Evaluate with the trained checkpoint
 
-**Download the checkpoint** `ckpt_v2_0014_n34.44-0.9336_31.87-0.8917_28.59-0.8006_r38.72-0.9845_h39.52-0.9928_avr34.63-0.9206.pth.tar` from [this Google Drive folder](https://drive.google.com/drive/folders/1xRqdLT4wKkFVy02hmFkqHfDipkVMAMqd?usp=sharing).
+**Download the checkpoint** `ckpt_v2_0014_n34.44-0.9336_31.87-0.8917_28.59-0.8006_r38.72-0.9845_h39.52-0.9928_avr34.63-0.9206.pth.tar` from [Here](https://drive.google.com/file/d/1t7c5g8zNc8xzeWJjr3iLc2acp0ECfB8C/view?usp=drive_link).
 
 Create a `checkpoints/` folder in the repository root, put the downloaded file in it, and run:
 
